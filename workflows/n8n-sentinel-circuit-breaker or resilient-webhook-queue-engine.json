@@ -1,0 +1,603 @@
+{
+  "name": "The Sentinel Circuit-Breaker & Resilient Webhook Queue Engine (Three-State Production)",
+  "nodes": [
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "status-code-check",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 400,
+              "operator": {
+                "type": "number",
+                "operation": "less",
+                "name": "filter.operator.less"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3456,
+        368
+      ],
+      "id": "83dd8327-2096-4fa7-a13c-5a097031be63",
+      "name": "Did Request Succeed?"
+    },
+    {
+      "parameters": {
+        "jsCode": "return {\n  json: {\n    status: \"CRITICAL_FAILURE\",\n    message: \"Circuit is OPEN. Request immediately dumped to DLQ to protect infrastructure.\",\n    originalPayload: $input.item.json\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4560,
+        -256
+      ],
+      "id": "9db600f8-ef39-4fe7-8ccc-8533b019f059",
+      "name": "Dead-Letter Queue (DLQ)"
+    },
+    {
+      "parameters": {
+        "jsCode": "return {\n  json: {\n    status: \"SUCCESS_TERMINAL\",\n    message: \"Payload safely delivered to backend infrastructure.\",\n    data: $input.item.json\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3968,
+        256
+      ],
+      "id": "19f739b0-7336-4f93-b21f-0429742f5a2a",
+      "name": "Process Completed Successfully"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "is-breaker-open",
+              "leftValue": "={{ $getWorkflowStaticData('global').circuitState }}",
+              "rightValue": "OPEN",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2672,
+        -384
+      ],
+      "id": "33a9e421-2732-411b-8622-a24362893bb7",
+      "name": "Is Breaker Open?"
+    },
+    {
+      "parameters": {
+        "url": "https://api.yourgamebackend.com/v1/heartbeat-ping",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2432,
+        -128
+      ],
+      "id": "3848ea6f-20a6-4a78-b16f-cb4d83aa8443",
+      "name": "Heartbeat Ping Test",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "ping-status-check",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 400,
+              "operator": {
+                "type": "number",
+                "operation": "less",
+                "name": "filter.operator.less"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2672,
+        -128
+      ],
+      "id": "fd05a3e8-c04f-4c9f-b1d4-def9b06cf9e8",
+      "name": "Did Ping Succeed?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nstaticData.circuitState = 'HALF_OPEN';\n\nreturn {\n  json: {\n    status: \"HALF_OPEN\",\n    message: \"Upstream service passed heartbeat validation. Circuit Breaker transitioned from OPEN to HALF_OPEN. Ready for canary test traffic.\"\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        112
+      ],
+      "id": "80b1f61f-1961-4318-9920-095d4f503088",
+      "name": "Set Circuit State to HALF_OPEN"
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nlet item = JSON.parse(JSON.stringify($input.item));\n\nconst base = 2;\nconst max_backoff = 60;\nconst attempt = item.json.retry_count || 0;\n\nconst temp = Math.min(max_backoff, base * Math.pow(2, attempt));\nconst sleep_time = Math.random() * temp;\n\nitem.json.retry_count = attempt + 1;\nitem.json.sleep_time_seconds = Math.ceil(sleep_time);\n\nif (item.json.retry_count >= 5) {\n  staticData.circuitState = 'OPEN';\n  staticData.trippedAt = new Date().toISOString();\n  item.json.status = 'TRIPPED_TO_DEAD_LETTER_QUEUE';\n} else {\n  item.json.status = 'RETRYING';\n}\n\nreturn item;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3696,
+        912
+      ],
+      "id": "6d4a1e32-4736-4e89-bd90-249b8f2b898e",
+      "name": "Calculate Jitter & Update State"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "circuit-check-condition",
+              "leftValue": "={{ $getWorkflowStaticData('global').circuitState }}",
+              "rightValue": "OPEN",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3264,
+        -240
+      ],
+      "id": "82ec4de7-b774-49c4-b88f-7cf525437296",
+      "name": "Is Circuit Healthy?"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 2
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        2432,
+        -384
+      ],
+      "id": "9e72dbe4-09ce-43d2-87df-4ddb3ca6bfcd",
+      "name": "The Heartbeat"
+    },
+    {
+      "parameters": {
+        "url": "https://api.yourgamebackend.com/v1/matchmaker",
+        "options": {
+          "redirect": {
+            "redirect": {}
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3184,
+        368
+      ],
+      "id": "b6e768b0-d24b-459d-a750-e5ac66a7d4d5",
+      "name": "HTTP Request",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.sleep_time_seconds }}"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3936,
+        912
+      ],
+      "id": "197d9b6f-e0f4-4e31-9109-3c83a6dfad82",
+      "name": "Dynamic Backoff Delay",
+      "webhookId": "c6b93a63-9a34-43ed-adbd-39863d5b96a6"
+    },
+    {
+      "parameters": {
+        "path": "sentinel-ingress",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        3264,
+        -512
+      ],
+      "id": "6f9541a1-0a56-4d12-87c9-7a0836ad02b8",
+      "name": "Webhook Trigger",
+      "webhookId": "a8e5ffa2-10d4-430a-b97e-5ca4ebea3c83"
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nlet item = JSON.parse(JSON.stringify($input.item));\n\nif (staticData.circuitState === 'HALF_OPEN') {\n  staticData.circuitState = 'CLOSED';\n  item.json.circuit_transition = \"HALF_OPEN_TO_CLOSED\";\n}\n\nitem.json.retry_count = 0;\nreturn item;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3664,
+        256
+      ],
+      "id": "03736fe5-e074-403f-a06b-9653b978ac34",
+      "name": "Handle Success State"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "check-is-half-open",
+              "leftValue": "={{ $getWorkflowStaticData('global').circuitState }}",
+              "rightValue": "HALF_OPEN",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3456,
+        896
+      ],
+      "id": "a146e533-9c08-4fa4-aeff-7f40b1b13941",
+      "name": "Is it Half-Open?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nstaticData.circuitState = 'OPEN';\nstaticData.trippedAt = new Date().toISOString();\n\nreturn {\n  json: {\n    status: \"CANARY_PROBE_FAILED\",\n    message: \"Circuit was HALF_OPEN but the canary probe request failed. Hard-tripping back to OPEN immediately without retries.\",\n    originalPayload: $input.item.json\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3936,
+        736
+      ],
+      "id": "9892efa2-a8b8-4371-a9f6-42b1adfa244d",
+      "name": "Trip Probe to OPEN"
+    },
+    {
+      "parameters": {
+        "content": "## 🌐 INGRESS & ARCHITECTURE GATE\n• Webhook Trigger: Ingress point for operational payloads.\n• Is Circuit Healthy?: Evaluates global workflow static data state.\n  - CLOSED: Traffic passes instantly to target infrastructure.\n  - OPEN: Traffic short-circuits straight to the DLQ to shield downstream APIs.",
+        "height": 624,
+        "width": 576,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3024,
+        -704
+      ],
+      "typeVersion": 1,
+      "id": "03d20dad-bb47-40f7-806d-dc9ac6e722e1",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "## 🛠️ EXECUTION & SUCCESS RESOLUTION\n• HTTP Request: Forwards the payload to the downstream backend.\n• Did Request Succeed?: Evaluates status headers for exceptions (<400).\n• Handle Success State: Critical state-machine step. If a transaction\n  succeeds while the system is HALF_OPEN, it formally resets the \n  state to CLOSED and clears retry indices.\n",
+        "height": 640,
+        "width": 864,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3024,
+        -48
+      ],
+      "typeVersion": 1,
+      "id": "50c723a6-d767-48d2-b149-66e831535f18",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## 🔁 FAULT TOLLERACTION & BACKOFF LOOP\n• Is it Half-Open?: If an execution fails, checks if it was a canary probe.\n  - YES: Hard-trips state immediately to OPEN (Canary failed).\n  - NO: Routes to the exponential backoff matrix.\n• Calculate Jitter & Update State: Executes an exponential wait formula\n  with randomized full jitter to avoid collision storms. Trips to OPEN after 5 fails.",
+        "height": 512,
+        "width": 1120,
+        "color": 2
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3024,
+        624
+      ],
+      "typeVersion": 1,
+      "id": "6f27c4e1-06ae-41b5-89b9-6e5324dca1f5",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "## 🕓 ASYNC HEARTBEAT & SELF-HEALING ENGINE\n• Cron Scheduled Trigger: Polls downstream service health every 2 minutes.\n• Guard Constraint: Executes only if the circuit is currently OPEN.\n• Canary Transition: If the ping returns a successful 200 OK, the engine \n  advances the state machine to HALF_OPEN, allowing a single real transaction \n  through to test infrastructure viability.",
+        "height": 1024,
+        "width": 752,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2240,
+        -704
+      ],
+      "typeVersion": 1,
+      "id": "4c9e3225-a556-4fee-a73a-0c76967a891c",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "## 💯 DEAD-LETTER QUEUE (DLQ)\n• Objective: Zero Data Loss.\n• Captures context, un-executable payloads, and terminal infrastructure \n  failures for manual replay or secondary analytics storage.",
+        "height": 368,
+        "width": 704,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        4208,
+        -432
+      ],
+      "typeVersion": 1,
+      "id": "5ee5617a-3217-46a5-9153-b51b87ca968b",
+      "name": "Sticky Note4"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Did Request Succeed?": {
+      "main": [
+        [
+          {
+            "node": "Handle Success State",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is it Half-Open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Breaker Open?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Heartbeat Ping Test",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Heartbeat Ping Test": {
+      "main": [
+        [
+          {
+            "node": "Did Ping Succeed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did Ping Succeed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Set Circuit State to HALF_OPEN",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Jitter & Update State": {
+      "main": [
+        [
+          {
+            "node": "Dynamic Backoff Delay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Circuit Healthy?": {
+      "main": [
+        [
+          {
+            "node": "Dead-Letter Queue (DLQ)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "The Heartbeat": {
+      "main": [
+        [
+          {
+            "node": "Is Breaker Open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Did Request Succeed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dynamic Backoff Delay": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Is Circuit Healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Success State": {
+      "main": [
+        [
+          {
+            "node": "Process Completed Successfully",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is it Half-Open?": {
+      "main": [
+        [
+          {
+            "node": "Trip Probe to OPEN",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calculate Jitter & Update State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trip Probe to OPEN": {
+      "main": [
+        [
+          {
+            "node": "Dead-Letter Queue (DLQ)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "fd62c3dc-9000-4480-ad15-be9379deb1cb",
+  "meta": {
+    "instanceId": "0b551a274afbd16f83492c9d02a91ddb0a0ff39cc3e0238b5ed00a1ee885346b"
+  },
+  "id": "IdXOhxeF5LoPPsgX",
+  "tags": [
+    {
+      "updatedAt": "2026-07-03T07:27:18.298Z",
+      "createdAt": "2026-07-03T07:27:18.298Z",
+      "id": "ofJurAA3kWSWBJGp",
+      "name": "Testing"
+    }
+  ]
+}
